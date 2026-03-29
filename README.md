@@ -54,3 +54,12 @@ Available commands:
         prints nothing but done/incompleted tasks in plain text, useful for scripting
         Example: todo raw done
 ```
+
+
+## config
+
+```bash
+mkdir -p ~/.config/todo
+echo "markdown" > ~/.config/todo/format
+echo "legacy" > ~/.config/todo/format
+```

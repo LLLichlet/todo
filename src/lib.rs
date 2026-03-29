@@ -6,6 +6,8 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::{env, process};
 
+pub mod config;
+
 pub struct Entry {
     pub todo_entry: String,
     pub done: bool,
@@ -19,9 +21,8 @@ impl Entry {
         }
     }
 
-    pub fn file_line(&self) -> String {
-        let symbol = if self.done { "[*] " } else { "[ ] " };
-        format!("{}{}\n", symbol, self.todo_entry,)
+    pub fn file_line(&self, format: config::Format) -> String {
+        config::format_line(self.done, &self.todo_entry, format)
     }
 
     pub fn list_line(&self, number: usize) -> String {
@@ -39,12 +40,15 @@ impl Entry {
     }
 
     pub fn read_line(line: &String) -> Self {
-        let done = &line[..4] == "[*] ";
-        let todo_entry = (&line[4..]).to_string();
-        Self {
-            todo_entry,
-            done,
-        }
+        config::parse_line(line)
+            .map(|(done, text)| Self {
+                todo_entry: text.to_string(),
+                done,
+            })
+            .unwrap_or_else(|| Self {
+                todo_entry: line.trim().to_string(),
+                done: false,
+            })
     }
 
     pub fn raw_line(&self) -> String {
@@ -59,24 +63,23 @@ pub struct Todo {
     pub todo_path: String,
     pub todo_bak: String,
     pub no_backup: bool,
+    pub format: config::Format,
 }
 
 impl Todo {
     pub fn new() -> Result<Self, String> {
-        let todo_path: String = match env::var("TODO_PATH") {
-            Ok(t) => t,
-            Err(_) => {
-                let home = env::var("HOME").unwrap();
+        let format  = config::init();
+        let home = env::var("HOME").unwrap();
 
-                // Look for a legacy TODO file path
-                let legacy_todo = format!("{}/TODO", &home);
-                match Path::new(&legacy_todo).exists() {
-                    true => legacy_todo,
-                    false => format!("{}/.todo", &home),
-                }
-            }
+        let default_path = match format {
+            config::Format::Legacy => format!("{}/.todo", home),
+            config::Format::Markdown => format!("{}/.todo.md", home),
         };
 
+        let todo_path = env::var("TODO_PATH").unwrap_or(default_path.clone());
+
+        Self::migrate(&todo_path, format, &home);
+        
         let todo_bak: String = match env::var("TODO_BAK_DIR") {
             Ok(t) => t,
             Err(_) => String::from("/tmp/todo.bak"),
@@ -109,6 +112,7 @@ impl Todo {
             todo_path,
             todo_bak,
             no_backup,
+            format,
         })
     }
 
@@ -180,7 +184,7 @@ impl Todo {
 
             // Appends a new task/s to the file
             let entry = Entry::new(arg.to_string(), false);
-            let line = entry.file_line();
+            let line = entry.file_line(self.format);
             buffer
                 .write_all(line.as_bytes())
                 .expect("unable to write data");
@@ -207,11 +211,37 @@ impl Todo {
                 continue;
             }
 
-            let line = format!("{}\n", line);
+            let entry = Entry::read_line(line);
+            let line = entry.file_line(self.format);
 
             buffer
                 .write_all(line.as_bytes())
                 .expect("unable to write data");
+        }
+    }
+
+    // migrate between old format and new format;
+    fn migrate(target: &str, format: config::Format, home: &str) {
+        if Path::new(target).exists() {
+            return; // only migrate if needed;
+        }
+        
+        for old in &[format!("{}/.todo", home), format!("{}/.todo.md", home)] {
+            if old != target && Path::new(old).exists() {
+                if let Ok(content) = fs::read_to_string(old) {
+                    let new: String = content
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .filter_map(|l| config::parse_line(l).map(|(done, text)| config::format_line(done, text, format)))
+                        .collect();
+
+                    if fs::write(target, new).is_ok() {
+                        fs::rename(old, format!("{}.bak", old)).ok();
+                    }
+                }
+                break;
+            }
         }
     }
 
@@ -250,11 +280,10 @@ impl Todo {
 
         for line in self.todo.iter() {
             let entry = Entry::read_line(line);
+            let line = entry.file_line(self.format);
             if entry.done {
-                let line = format!("{}\n", line);
                 done.push_str(&line);
             } else {
-                let line = format!("{}\n", line);
                 todo.push_str(&line);
             }
         }
@@ -293,7 +322,7 @@ impl Todo {
             let mut entry = Entry::read_line(line);
             let line = if args.contains(&(pos + 1).to_string()) {
                 entry.done = !entry.done;
-                entry.file_line()
+                entry.file_line(self.format)
             } else {
                 format!("{}\n", line)
             };
@@ -322,7 +351,7 @@ impl Todo {
             let line = if args[0] == (pos + 1).to_string() { 
                 let mut entry = Entry::read_line(line);
                 entry.todo_entry = args[1].clone();
-                entry.file_line()
+                entry.file_line(self.format)
             } else {
                 format!("{}\n", line)
             };
